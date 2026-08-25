@@ -1060,6 +1060,141 @@ void main() {
       });
     });
 
+    group('onLocationChanged', () {
+      testWidgets(
+          'seeds initial state from the cold-start default route '
+          '(felangel/flow_builder#41)', (tester) async {
+        addTearDown(tester.platformDispatcher.clearDefaultRouteNameTestValue);
+        tester.platformDispatcher.defaultRouteNameTestValue =
+            '/profile?name=Alice';
+
+        String? seededState;
+        await tester.pumpWidget(
+          MaterialApp(
+            // WidgetsApp's own root Navigator also resolves
+            // defaultRouteName independently of FlowBuilder; provide a
+            // catch-all so it doesn't report an unresolved initial route.
+            onGenerateRoute: (settings) =>
+                MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+            home: FlowBuilder<String>(
+              state: '',
+              onLocationChanged: (state, location) {
+                return location.uri.queryParameters['name'] ?? state;
+              },
+              onGeneratePages: (state, pages) {
+                seededState = state;
+                return <Page<dynamic>>[
+                  MaterialPage<void>(child: Text(state)),
+                ];
+              },
+            ),
+          ),
+        );
+
+        expect(seededState, 'Alice');
+      });
+
+      testWidgets(
+          'foreground pushRouteInformation is intercepted and updates '
+          'flow state', (tester) async {
+        var numBuilds = 0;
+        String? latestState;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FlowBuilder<String>(
+              state: 'initial',
+              onLocationChanged: (state, location) => location.uri.path,
+              onGeneratePages: (state, pages) {
+                numBuilds++;
+                latestState = state;
+                return <Page<dynamic>>[
+                  MaterialPage<void>(child: Text(state)),
+                ];
+              },
+            ),
+          ),
+        );
+        expect(numBuilds, 1);
+
+        await tester.sendPlatformPushRouteInformation(location: '/settings');
+        await tester.pumpAndSettle();
+
+        expect(numBuilds, 2);
+        expect(latestState, '/settings');
+      });
+
+      testWidgets(
+          'a FlowBuilder without onLocationChanged does not intercept '
+          'pushRouteInformation (backward compatible)', (tester) async {
+        final widgetsBinding = TestWidgetsFlutterBinding.ensureInitialized();
+        final observer = _TestPushRouteInformationWidgetsBindingObserver();
+        widgetsBinding.addObserver(observer);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FlowBuilder<int>(
+              state: 0,
+              onGeneratePages: (state, pages) {
+                return <Page<dynamic>>[
+                  const MaterialPage<void>(child: Scaffold()),
+                ];
+              },
+            ),
+          ),
+        );
+
+        await tester.sendPlatformPushRouteInformation(location: '/fallback');
+        await tester.pumpAndSettle();
+
+        expect(observer.lastRouteInformation?.uri.toString(), '/fallback');
+        expect(observer.pushCount, 1);
+        widgetsBinding.removeObserver(observer);
+      });
+
+      testWidgets('a nested FlowBuilder does not intercept system deep links',
+          (tester) async {
+        var outerCalls = 0;
+        var innerCalls = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FlowBuilder<String>(
+              state: '',
+              onLocationChanged: (state, location) {
+                outerCalls++;
+                return location.uri.path;
+              },
+              onGeneratePages: (state, pages) {
+                return <Page<dynamic>>[
+                  MaterialPage<void>(
+                    child: FlowBuilder<String>(
+                      state: '',
+                      onLocationChanged: (state, location) {
+                        innerCalls++;
+                        return location.uri.path;
+                      },
+                      onGeneratePages: (innerState, innerPages) {
+                        return <Page<dynamic>>[
+                          const MaterialPage<void>(child: SizedBox()),
+                        ];
+                      },
+                    ),
+                  ),
+                ];
+              },
+            ),
+          ),
+        );
+        final outerCallsAfterMount = outerCalls;
+
+        await tester.sendPlatformPushRouteInformation(location: '/deep');
+        await tester.pumpAndSettle();
+
+        expect(outerCalls, outerCallsAfterMount + 1);
+        expect(innerCalls, 0);
+      });
+    });
+
     testWidgets('system pop does not terminate flow', (tester) async {
       const button1Key = Key('__button1__');
       const button2Key = Key('__button2__');

@@ -1,3 +1,8 @@
+# 0.2.0
+
+- feat: add `onLocationChanged` for deep link/location-driven flow state ([#41](https://github.com/felangel/flow_builder/issues/41))
+  - Only the outermost (root) `FlowBuilder` reacts to system-level deep links; nested `FlowBuilder`s should derive their own initial state from the location their parent hands them.
+
 # 0.1.1
 
 - fix: forward `pushRouteInformation` to `WidgetsBinding` so deep linking keeps working alongside other Navigator 2.0 routers (e.g. go_router, auto_route) while a `FlowBuilder` is mounted ([#117](https://github.com/felangel/flow_builder/issues/117))
