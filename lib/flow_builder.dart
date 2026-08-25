@@ -20,6 +20,14 @@ typedef OnGeneratePages<T> = List<Page<dynamic>> Function(
 /// [FlowController.complete].
 typedef FlowCallback<T> = T Function(T state);
 
+/// Signature for function which given a [RouteInformation] (e.g. a deep
+/// link) and the current flow state [T] returns an updated flow state [T].
+///
+/// Used by [FlowBuilder.onLocationChanged] to derive flow state from the
+/// app's current location, both at cold start (the platform's default
+/// route) and at runtime (a system `pushRouteInformation` call).
+typedef OnLocationChanged<T> = T Function(T state, RouteInformation location);
+
 /// {@template flow_builder}
 /// [FlowBuilder] abstracts navigation and exposes a declarative routing API
 /// based on a [state].
@@ -47,6 +55,7 @@ class FlowBuilder<T> extends StatefulWidget {
     this.state,
     this.onComplete,
     this.controller,
+    this.onLocationChanged,
     this.observers = const <NavigatorObserver>[],
     this.clipBehavior = Clip.hardEdge,
     super.key,
@@ -73,6 +82,20 @@ class FlowBuilder<T> extends StatefulWidget {
   /// If not provided, a [FlowController] instance will be created internally.
   final FlowController<T>? controller;
 
+  /// Optional callback invoked with the current [RouteInformation] to
+  /// derive an updated flow state, both at cold start (the platform's
+  /// default route) and at runtime (a system `pushRouteInformation` call,
+  /// e.g. a deep link received while the app is in the foreground).
+  ///
+  /// Only the outermost (root) [FlowBuilder] — one with no ancestor
+  /// [FlowBuilder] — reacts to system-level deep links. A nested
+  /// [FlowBuilder] should derive its own initial state from the location
+  /// its parent hands it when constructing its page.
+  ///
+  /// Has no effect if [state] is not provided (i.e. when using
+  /// [controller]), and has no effect on how the flow pops.
+  final OnLocationChanged<T>? onLocationChanged;
+
   /// A list of [NavigatorObserver] for this [FlowBuilder].
   final List<NavigatorObserver> observers;
 
@@ -92,6 +115,7 @@ class _FlowBuilderState<T> extends State<FlowBuilder<T>> {
   final _history = ListQueue<T>();
   var _pages = <Page<dynamic>>[];
   var _didPop = false;
+  late final bool _isRootFlow;
   late final GlobalObjectKey<NavigatorState> _navigatorKey;
   NavigatorState? get _navigator => _navigatorKey.currentState;
   T get _state => _controller.state;
@@ -101,10 +125,35 @@ class _FlowBuilderState<T> extends State<FlowBuilder<T>> {
   void initState() {
     super.initState();
     _navigatorKey = GlobalObjectKey<NavigatorState>(this);
+    _isRootFlow =
+        context.getElementForInheritedWidgetOfExactType<_FlowScope>() == null;
     _SystemNavigationObserver.add(_pop);
-    _controller = _initController(widget.state);
+
+    var initialState = widget.state;
+    final onLocationChanged = widget.onLocationChanged;
+    if (_isRootFlow && onLocationChanged != null && initialState != null) {
+      _SystemNavigationObserver.addLocationInterceptor(
+        _onSystemLocationChanged,
+      );
+      final defaultLocation = RouteInformation(
+        uri: Uri.parse(
+          WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+        ),
+      );
+      initialState = onLocationChanged(initialState, defaultLocation);
+    }
+
+    _controller = _initController(initialState);
     _pages = widget.onGeneratePages(_state, List.of(_pages));
     _history.add(_state);
+  }
+
+  Future<bool> _onSystemLocationChanged(RouteInformation location) async {
+    if (!mounted) return false;
+    final onLocationChanged = widget.onLocationChanged;
+    if (onLocationChanged == null) return false;
+    _controller.update((state) => onLocationChanged(state, location));
+    return true;
   }
 
   @override
@@ -141,6 +190,11 @@ class _FlowBuilderState<T> extends State<FlowBuilder<T>> {
   @override
   void dispose() {
     _SystemNavigationObserver.remove(_pop);
+    if (_isRootFlow && widget.onLocationChanged != null) {
+      _SystemNavigationObserver.removeLocationInterceptor(
+        _onSystemLocationChanged,
+      );
+    }
     _removeListeners(dispose: widget.controller == null);
     super.dispose();
   }
@@ -175,28 +229,30 @@ class _FlowBuilderState<T> extends State<FlowBuilder<T>> {
 
   @override
   Widget build(BuildContext context) {
-    return _InheritedFlowController(
-      controller: _controller,
-      child: _ConditionalPopScope(
-        condition: _canPop,
-        child: Navigator(
-          key: _navigatorKey,
-          pages: _pages,
-          observers: widget.observers,
-          clipBehavior: widget.clipBehavior,
-          onPopPage: (route, dynamic result) {
-            if (_history.length > 1) {
-              _history.removeLast();
-              _didPop = true;
-              _controller.update((_) => _history.last);
-            }
-            if (_pages.length > 1) {
-              _pages.removeLast();
-            }
-            setState(() {});
-            route.onPopInvoked(true);
-            return route.didPop(result);
-          },
+    return _FlowScope(
+      child: _InheritedFlowController(
+        controller: _controller,
+        child: _ConditionalPopScope(
+          condition: _canPop,
+          child: Navigator(
+            key: _navigatorKey,
+            pages: _pages,
+            observers: widget.observers,
+            clipBehavior: widget.clipBehavior,
+            onPopPage: (route, dynamic result) {
+              if (_history.length > 1) {
+                _history.removeLast();
+                _didPop = true;
+                _controller.update((_) => _history.last);
+              }
+              if (_pages.length > 1) {
+                _pages.removeLast();
+              }
+              setState(() {});
+              route.onPopInvoked(true);
+              return route.didPop(result);
+            },
+          ),
         ),
       ),
     );
@@ -337,8 +393,20 @@ class _ConditionalPopScope extends StatelessWidget {
   }
 }
 
+/// Marker widget used to detect whether a [FlowBuilder] has an ancestor
+/// [FlowBuilder], so only the outermost (root) one reacts to system-level
+/// deep links.
+class _FlowScope extends InheritedWidget {
+  const _FlowScope({required super.child});
+
+  @override
+  bool updateShouldNotify(_FlowScope oldWidget) => false;
+}
+
 abstract class _SystemNavigationObserver implements WidgetsBinding {
   static final _interceptors = ListQueue<ValueGetter<Future<bool>>>();
+  static final _locationInterceptors =
+      ListQueue<Future<bool> Function(RouteInformation)>();
 
   static void add(ValueGetter<Future<bool>> interceptor) {
     _interceptors.addFirst(interceptor);
@@ -347,6 +415,18 @@ abstract class _SystemNavigationObserver implements WidgetsBinding {
 
   static void remove(ValueGetter<Future<bool>> interceptor) {
     _interceptors.remove(interceptor);
+  }
+
+  static void addLocationInterceptor(
+    Future<bool> Function(RouteInformation) interceptor,
+  ) {
+    _locationInterceptors.addFirst(interceptor);
+  }
+
+  static void removeLocationInterceptor(
+    Future<bool> Function(RouteInformation) interceptor,
+  ) {
+    _locationInterceptors.remove(interceptor);
   }
 
   static Future<dynamic> _handleSystemNavigation(MethodCall methodCall) {
@@ -384,14 +464,25 @@ abstract class _SystemNavigationObserver implements WidgetsBinding {
   // (go_router, auto_route, MaterialApp.router) silently stops receiving
   // deep links the moment a FlowBuilder mounts (felangel/flow_builder#117).
   //
-  // `WidgetsBinding` only exposes `handlePushRoute` publicly; internally it
-  // builds the same `RouteInformation` and notifies observers via
-  // `didPushRouteInformation`, so this reaches the same listeners the
-  // framework's own `pushRouteInformation` handling would.
+  // A root FlowBuilder with `onLocationChanged` set gets first chance at the
+  // location via `_locationInterceptors` (mirroring `_popRoute`'s
+  // try-mine-then-fallback shape above). If none claim it, it falls through
+  // to `WidgetsBinding.handlePushRoute` — the only publicly exposed method
+  // that performs the same observer fan-out (`didPushRouteInformation`) the
+  // framework's own `pushRouteInformation` handling would, so other
+  // Router-based packages keep working either way.
   static Future<dynamic> _pushRouteInformation(dynamic arguments) async {
     if (arguments is Map) {
       final location = arguments['location'] as String?;
       if (location == null) return Future<dynamic>.value();
+      final routeInformation = RouteInformation(
+        uri: Uri.parse(location),
+        state: arguments['state'],
+      );
+      for (final interceptor in _locationInterceptors) {
+        final handled = await interceptor(routeInformation);
+        if (handled) return Future<dynamic>.value();
+      }
       return WidgetsBinding.instance.handlePushRoute(location);
     } else {
       return Future<dynamic>.value();
