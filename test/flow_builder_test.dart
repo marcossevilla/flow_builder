@@ -991,6 +991,75 @@ void main() {
       });
     });
 
+    group('pushRouteInformation', () {
+      testWidgets(
+          'system pushRouteInformation is forwarded to WidgetsBinding '
+          'while a FlowBuilder is mounted (regression test for '
+          'https://github.com/felangel/flow_builder/issues/117)',
+          (tester) async {
+        final widgetsBinding = TestWidgetsFlutterBinding.ensureInitialized();
+        final observer = _TestPushRouteInformationWidgetsBindingObserver();
+        const location = '/path';
+        widgetsBinding.addObserver(observer);
+
+        var numBuilds = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FlowBuilder<int>(
+              state: 0,
+              onGeneratePages: (state, pages) {
+                numBuilds++;
+                return <Page<dynamic>>[
+                  const MaterialPage<void>(
+                    child: Scaffold(),
+                  ),
+                ];
+              },
+            ),
+          ),
+        );
+        expect(numBuilds, 1);
+
+        await tester.sendPlatformPushRouteInformation(location: location);
+        await tester.pumpAndSettle();
+        expect(observer.lastRouteInformation?.uri.toString(), location);
+        expect(observer.pushCount, 1);
+        widgetsBinding.removeObserver(observer);
+      });
+
+      testWidgets(
+          'system pushRouteInformation with no location is not passed to '
+          'WidgetsBinding', (tester) async {
+        final widgetsBinding = TestWidgetsFlutterBinding.ensureInitialized();
+        final observer = _TestPushRouteInformationWidgetsBindingObserver();
+        widgetsBinding.addObserver(observer);
+
+        var numBuilds = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FlowBuilder<int>(
+              state: 0,
+              onGeneratePages: (state, pages) {
+                numBuilds++;
+                return <Page<dynamic>>[
+                  const MaterialPage<void>(
+                    child: Scaffold(),
+                  ),
+                ];
+              },
+            ),
+          ),
+        );
+        expect(numBuilds, 1);
+
+        await tester.sendPlatformPushRouteInformation();
+        await tester.pumpAndSettle();
+        expect(observer.lastRouteInformation, isNull);
+        expect(observer.pushCount, 0);
+        widgetsBinding.removeObserver(observer);
+      });
+    });
+
     testWidgets('system pop does not terminate flow', (tester) async {
       const button1Key = Key('__button1__');
       const button2Key = Key('__button2__');
@@ -1549,6 +1618,18 @@ class _TestPushWidgetsBindingObserver with WidgetsBindingObserver {
   }
 }
 
+class _TestPushRouteInformationWidgetsBindingObserver
+    with WidgetsBindingObserver {
+  int pushCount = 0;
+  RouteInformation? lastRouteInformation;
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) {
+    lastRouteInformation = routeInformation;
+    pushCount++;
+    return Future<bool>.value(true);
+  }
+}
+
 extension WidgetTesterX on WidgetTester {
   Future<void> sendPlatformPop() async {
     final message = const JSONMethodCodec().encodeMethodCall(
@@ -1560,6 +1641,19 @@ extension WidgetTesterX on WidgetTester {
   Future<void> sendPlatformPush([String? route]) async {
     final message = const JSONMethodCodec().encodeMethodCall(
       MethodCall('pushRoute', route),
+    );
+    await _sendSystemNavigationMessage(message);
+  }
+
+  Future<void> sendPlatformPushRouteInformation({
+    String? location,
+    Object? state,
+  }) async {
+    final message = const JSONMethodCodec().encodeMethodCall(
+      MethodCall('pushRouteInformation', {
+        'location': location,
+        'state': state,
+      }),
     );
     await _sendSystemNavigationMessage(message);
   }

@@ -217,15 +217,13 @@ class _InheritedFlowController<T> extends InheritedWidget {
         .getElementForInheritedWidgetOfExactType<_InheritedFlowController<T>>()
         ?.widget as _InheritedFlowController<T>?;
     if (inheritedFlowController == null) {
-      throw FlutterError(
-        '''
+      throw FlutterError('''
         context.flow<$T>() called with a context that does not contain a FlowBuilder of type $T.
 
         This can happen if the context you used comes from a widget above the FlowBuilder.
 
         The context used was: $context
-        ''',
-      );
+        ''');
     }
     return inheritedFlowController.controller;
   }
@@ -328,10 +326,7 @@ class FakeFlowController<T> extends FlowController<T> {
 }
 
 class _ConditionalPopScope extends StatelessWidget {
-  const _ConditionalPopScope({
-    required this.condition,
-    required this.child,
-  });
+  const _ConditionalPopScope({required this.condition, required this.child});
 
   final bool condition;
   final Widget child;
@@ -360,6 +355,8 @@ abstract class _SystemNavigationObserver implements WidgetsBinding {
         return _popRoute();
       case 'pushRoute':
         return _pushRoute(methodCall.arguments);
+      case 'pushRouteInformation':
+        return _pushRouteInformation(methodCall.arguments);
       default:
         return Future<dynamic>.value();
     }
@@ -376,6 +373,26 @@ abstract class _SystemNavigationObserver implements WidgetsBinding {
   static Future<dynamic> _pushRoute(dynamic arguments) async {
     if (arguments is String) {
       return WidgetsBinding.instance.handlePushRoute(arguments);
+    } else {
+      return Future<dynamic>.value();
+    }
+  }
+
+  // Forwards `pushRouteInformation` (the method Navigator 2.0 Routers use
+  // for deep links) to `WidgetsBinding`, whose default handler this class
+  // otherwise replaces. Without this, any coexisting Router-based package
+  // (go_router, auto_route, MaterialApp.router) silently stops receiving
+  // deep links the moment a FlowBuilder mounts (felangel/flow_builder#117).
+  //
+  // `WidgetsBinding` only exposes `handlePushRoute` publicly; internally it
+  // builds the same `RouteInformation` and notifies observers via
+  // `didPushRouteInformation`, so this reaches the same listeners the
+  // framework's own `pushRouteInformation` handling would.
+  static Future<dynamic> _pushRouteInformation(dynamic arguments) async {
+    if (arguments is Map) {
+      final location = arguments['location'] as String?;
+      if (location == null) return Future<dynamic>.value();
+      return WidgetsBinding.instance.handlePushRoute(location);
     } else {
       return Future<dynamic>.value();
     }
